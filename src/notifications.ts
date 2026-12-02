@@ -36,7 +36,21 @@ class NotificationManagerImpl {
     }
 
     notify(info: string, type: NotificationType, details = "", duration = 5000, onClose?: () => void, persist = false, id: string | null = null): void {
+        this.#show(info, type, details, duration, onClose, persist, id, duration);
+    }
+
+    /**
+     * @param displayDuration how long the notification stays visible now; differs from duration only for
+     *                        restored notifications, which keep their original duration and timestamp in storage
+     */
+    #show(info: string, type: NotificationType, details: string, duration: number, onClose: (() => void) | undefined, persist: boolean, id: string | null, displayDuration: number): void {
         const notifId = id ?? crypto.randomUUID();
+        const container = this.#getNotificationContainer();
+
+        /* the DOM is shared, the manager instance is not: when the module is loaded twice (e.g. two bundles or
+         * a dev server after HMR), every instance restores the stored notifications */
+        if (container.querySelector(`[data-notification-id="${CSS.escape(notifId)}"]`)) return;
+
         const html = this.#notificationHTML(info, type);
         if (html == null) return;
 
@@ -44,7 +58,7 @@ class NotificationManagerImpl {
         template.innerHTML = html;
 
         const element = template.content.firstElementChild!;
-        const container = this.#getNotificationContainer();
+        element.setAttribute("data-notification-id", notifId);
         container.appendChild(element);
 
         const removeHandler = (): void => {
@@ -53,7 +67,7 @@ class NotificationManagerImpl {
 
         const shouldAutoDismiss = type !== "loading" && type !== "failure" && !persist;
         if (shouldAutoDismiss) {
-            setTimeout(removeHandler, duration);
+            setTimeout(removeHandler, displayDuration);
         }
 
         element.querySelector(".removeBtn")?.addEventListener("click", removeHandler);
@@ -78,6 +92,10 @@ class NotificationManagerImpl {
         old.classList.add(`${this.#twPrefix}opacity-0`, `${this.#twPrefix}transition-opacity`);
         setTimeout(() => old?.remove(), 300);
 
+        /* the replaced notification (usually "loading", which never dismisses itself) must leave storage too */
+        this.#notificationElements.delete(id);
+        this.#removeStoredNotification(id);
+
         this.notify(info, type, details, duration, onClose, persist);
     }
 
@@ -93,8 +111,9 @@ class NotificationManagerImpl {
 
     #storeNotification(n: StoredNotification): void {
         const stored: StoredNotification[] = JSON.parse(localStorage.getItem(this.#storageKey) ?? "[]");
-        const entry = { ...n, timestamp: Date.now() };
         const idx = stored.findIndex(s => s.id === n.id);
+        /* a restored notification keeps its original timestamp, otherwise it would start over on every page load */
+        const entry = { ...n, timestamp: idx >= 0 ? (stored[idx].timestamp ?? Date.now()) : Date.now() };
         if (idx >= 0) stored[idx] = entry;
         else stored.push(entry);
         localStorage.setItem(this.#storageKey, JSON.stringify(stored));
@@ -121,10 +140,24 @@ class NotificationManagerImpl {
     #loadStoredNotifications(): void {
         const stored: StoredNotification[] = JSON.parse(localStorage.getItem(this.#storageKey) ?? "[]");
         const now = Date.now();
+        const expired: string[] = [];
+
         stored.forEach(n => {
-            if (!n.persist && n.duration && n.timestamp && now - n.timestamp > n.duration) return;
-            this.notify(n.info, n.type, n.details, n.duration, () => this.#removeStoredNotification(n.id), n.persist, n.id);
+            const elapsed = n.timestamp ? now - n.timestamp : 0;
+            const autoDismiss = n.type !== "loading" && n.type !== "failure" && !n.persist;
+
+            if (autoDismiss && n.duration && elapsed >= n.duration) {
+                expired.push(n.id);
+                return;
+            }
+
+            /* only the remaining time, so a notification does not get its full duration again after a reload */
+            const remaining = autoDismiss && n.duration ? n.duration - elapsed : n.duration;
+            this.#show(n.info, n.type, n.details, n.duration, () => this.#removeStoredNotification(n.id), n.persist, n.id, remaining);
         });
+
+        /* expired entries are never shown again, so they would otherwise stay in storage */
+        expired.forEach(id => this.#removeStoredNotification(id));
     }
 
     #getNotificationContainer(): Element {
