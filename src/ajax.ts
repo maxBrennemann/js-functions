@@ -47,7 +47,7 @@ export const ajax = {
             return {
                 success,
                 data: success ? json : null,
-                error: success ? null : json?.error ?? `HTTP ${response.status}`,
+                error: success ? null : errorText(json, response.status),
                 status: response.status,
             } as AjaxResponse<T>;
         } catch (err) {
@@ -84,12 +84,23 @@ async function request<T = any>(url: string, data: Record<string, any>, method: 
         return {
             success,
             data: success ? json : null,
-            error: success ? null : json?.error ?? `HTTP ${response.status}`,
+            error: success ? null : errorText(json, response.status),
             status: response.status,
         } as AjaxResponse<T>;
     } catch (err) {
         return { success: false, data: null, error: (err as Error).message, status: null };
     }
+}
+
+/**
+ * Error text of a failed response: "error", or "message" as many backends send it (e.g. php-utilities
+ * JSONResponseHandler::throwError), or the HTTP status as a last resort.
+ */
+function errorText(json: any, status: number): string {
+    const text = json?.error ?? json?.message;
+    if (typeof text === "string" && text !== "") return text;
+    if (Array.isArray(text) && text.length > 0) return text.join("\n");
+    return `HTTP ${status}`;
 }
 
 function buildParams(data: Record<string, any>): string {
